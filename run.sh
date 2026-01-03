@@ -4,4 +4,4 @@
 javac -cp "./lib/json-20240303.jar" BinanceFuturesSwingScanner.java
 
 # Run the compiled Java program with the JSON library in lib/
-java -cp ".;./lib/json-20240303.jar" BinanceFuturesSwingScanner
+java -cp ".;./lib/json-20240303.jar" BinanceFuturesSwingScanner 
