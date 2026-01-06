@@ -6,7 +6,16 @@ import org.json.*;
 
 public class BinanceFuturesSwingScanner {
 
-    // ===== Candidate =====
+    // ===== USER SETTINGS =====
+    static final String INTERVAL = "1d";       // "4h", "1d", "1h", etc.
+    static final int IMPULSE_CANDLES = 12;      // number of candles for impulse
+    static final int CONSOLIDATION_CANDLES = 7; // number of candles for consolidation
+    static final double MIN_24H_VOLUME = 3_000_000; // USDT
+    static final double MIN_IMPULSE_PCT = 8.0; // minimum % move for impulse
+    static final double MAX_CONSOLIDATION_RATIO = 0.6; // consolidation <= 60% of impulse
+    static final double MIN_LOCATION_SCORE = 0.65; // consolidation must be high in range
+
+    // ===== Candidate class =====
     public static class SwingCandidate {
         String symbol;
         double lastPrice;
@@ -31,13 +40,11 @@ public class BinanceFuturesSwingScanner {
     }
 
     // ===== Fetch helpers =====
-    public static JSONArray fetchKlines(String symbol, String interval, int limit)
-            throws Exception {
+    public static JSONArray fetchKlines(String symbol, String interval, int limit) throws Exception {
         String url = String.format(
                 "https://fapi.binance.com/fapi/v1/klines?symbol=%s&interval=%s&limit=%d",
                 symbol, interval, limit);
-        BufferedReader br = new BufferedReader(
-                new InputStreamReader(new URL(url).openStream()));
+        BufferedReader br = new BufferedReader(new InputStreamReader(new URL(url).openStream()));
         StringBuilder sb = new StringBuilder();
         String line;
         while ((line = br.readLine()) != null) sb.append(line);
@@ -46,8 +53,7 @@ public class BinanceFuturesSwingScanner {
     }
 
     public static JSONObject fetchJson(String urlStr) throws Exception {
-        BufferedReader br = new BufferedReader(
-                new InputStreamReader(new URL(urlStr).openStream()));
+        BufferedReader br = new BufferedReader(new InputStreamReader(new URL(urlStr).openStream()));
         StringBuilder sb = new StringBuilder();
         String line;
         while ((line = br.readLine()) != null) sb.append(line);
@@ -70,7 +76,6 @@ public class BinanceFuturesSwingScanner {
         return list;
     }
 
-    // ===== 24h Volume =====
     public static double fetch24hQuoteVolume(String symbol) throws Exception {
         String url = String.format(
                 "https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=%s",
@@ -80,18 +85,14 @@ public class BinanceFuturesSwingScanner {
     }
 
     // ===== Core logic =====
-    public static SwingCandidate processSymbol(String symbol,
-                                               double min24hVolume) {
+    public static SwingCandidate processSymbol(String symbol) {
         try {
-            // ----- 24h volume filter FIRST -----
+            // ----- 24h volume filter -----
             double volume24h = fetch24hQuoteVolume(symbol);
-            if (volume24h < min24hVolume) return null;
+            if (volume24h < MIN_24H_VOLUME) return null;
 
-            int impulseCandles = 12;
-            int consolidationCandles = 6;
-            int totalNeeded = impulseCandles + consolidationCandles;
-
-            JSONArray klines = fetchKlines(symbol, "4h", totalNeeded);
+            int totalNeeded = IMPULSE_CANDLES + CONSOLIDATION_CANDLES;
+            JSONArray klines = fetchKlines(symbol, INTERVAL, totalNeeded);
             if (klines.length() < totalNeeded) return null;
 
             // ----- Impulse -----
@@ -99,7 +100,7 @@ public class BinanceFuturesSwingScanner {
             double impulseLow = Double.MAX_VALUE;
             double impulseHigh = Double.MIN_VALUE;
 
-            for (int i = 0; i < impulseCandles; i++) {
+            for (int i = 0; i < IMPULSE_CANDLES; i++) {
                 JSONArray k = klines.getJSONArray(i);
                 double open = k.getDouble(1);
                 double close = k.getDouble(4);
@@ -111,44 +112,32 @@ public class BinanceFuturesSwingScanner {
                 impulseLow = Math.min(impulseLow, low);
             }
 
-            if (bullish / (double) impulseCandles < 0.6) return null;
+            if (bullish / (double) IMPULSE_CANDLES < 0.6) return null;
 
-            double impulseMovePct =
-                    (impulseHigh - impulseLow) / impulseLow * 100;
-            if (impulseMovePct < 5) return null;
+            double impulseMovePct = (impulseHigh - impulseLow) / impulseLow * 100;
+            if (impulseMovePct < MIN_IMPULSE_PCT) return null;
 
             // ----- Consolidation -----
             double consHigh = Double.MIN_VALUE;
             double consLow = Double.MAX_VALUE;
 
-            for (int i = impulseCandles; i < totalNeeded; i++) {
+            for (int i = IMPULSE_CANDLES; i < totalNeeded; i++) {
                 JSONArray k = klines.getJSONArray(i);
                 consHigh = Math.max(consHigh, k.getDouble(2));
                 consLow = Math.min(consLow, k.getDouble(3));
             }
 
-            double consolidationRangePct =
-                    (consHigh - consLow) / impulseHigh * 100;
-            if (consolidationRangePct > impulseMovePct * 0.6) return null;
+            double consolidationRangePct = (consHigh - consLow) / impulseHigh * 100;
+            if (consolidationRangePct > impulseMovePct * MAX_CONSOLIDATION_RATIO) return null;
 
             // ----- Location filter -----
             double consMid = (consHigh + consLow) / 2.0;
-            double locationScore =
-                    (consMid - impulseLow) / (impulseHigh - impulseLow);
+            double locationScore = (consMid - impulseLow) / (impulseHigh - impulseLow);
+            if (locationScore < MIN_LOCATION_SCORE) return null;
 
-            if (locationScore < 0.65) return null;
+            double lastPrice = klines.getJSONArray(totalNeeded - 1).getDouble(4);
 
-            double lastPrice =
-                    klines.getJSONArray(totalNeeded - 1).getDouble(4);
-
-            return new SwingCandidate(
-                    symbol,
-                    lastPrice,
-                    impulseMovePct,
-                    consolidationRangePct,
-                    locationScore,
-                    volume24h
-            );
+            return new SwingCandidate(symbol, lastPrice, impulseMovePct, consolidationRangePct, locationScore, volume24h);
 
         } catch (Exception e) {
             return null;
@@ -157,27 +146,23 @@ public class BinanceFuturesSwingScanner {
 
     // ===== Main =====
     public static void main(String[] args) throws Exception {
-
-        // ===== USER SETTINGS =====
-        double min24hVolume = 30_000_000; // <-- CHANGE THIS FREELY (USDT)
-
         List<String> symbols = fetchSymbols();
-        List<SwingCandidate> results =
-                Collections.synchronizedList(new ArrayList<>());
+        List<SwingCandidate> results = Collections.synchronizedList(new ArrayList<>());
 
         ExecutorService pool = Executors.newFixedThreadPool(12);
         for (String s : symbols) {
             pool.submit(() -> {
-                SwingCandidate c = processSymbol(s, min24hVolume);
+                SwingCandidate c = processSymbol(s);
                 if (c != null) results.add(c);
             });
         }
+
         pool.shutdown();
-        pool.awaitTermination(2, TimeUnit.MINUTES);
+        pool.awaitTermination(5, TimeUnit.MINUTES);
 
         results.sort(Comparator.comparingDouble(c -> -c.locationScore));
 
-        try (PrintWriter pw = new PrintWriter("binance_4h_location_volume.csv")) {
+        try (PrintWriter pw = new PrintWriter("binance_daily_swing.csv")) {
             pw.println("Symbol,LastPrice,ImpulseMove%,ConsolidationRange%,LocationScore,Volume24h");
             for (SwingCandidate c : results) {
                 pw.printf("%s,%.6f,%.2f,%.2f,%.2f,%.0f%n",
