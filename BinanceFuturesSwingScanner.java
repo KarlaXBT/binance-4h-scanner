@@ -159,7 +159,7 @@ public class BinanceFuturesSwingScanner {
     public static void main(String[] args) throws Exception {
 
         // ===== USER SETTINGS =====
-        double min24hVolume = 10_000_000; // <-- CHANGE THIS FREELY (USDT)
+        double min24hVolume = 30_000_000; // <-- CHANGE THIS FREELY (USDT)
 
         List<String> symbols = fetchSymbols();
         List<SwingCandidate> results =
